@@ -1024,7 +1024,11 @@ static const char *bundle_inner_executable(const char *path) {
     return NULL;
 }
 
-// `C:\…` as a unix path under the bottle's drive link; a unix path is kept.
+// `C:\…` as the unix path the bottle's drive link leads to; a unix path is kept.
+// The link is named `c:`, and a native program that puts its own folder in a
+// colon-separated list splits the path there (MonoKickstart sets MONO_PATH to
+// its Resources folder and then finds no mscorlib.dll), so an existing file is
+// named by the link's target. A path that names no file keeps the link.
 static int unix_path_of(const char *path, char *out, size_t len) {
     const char *prefix = getenv("WINEPREFIX");
     if (path[0] == '/') return snprintf(out, len, "%s", path) < (int)len;
@@ -1037,6 +1041,8 @@ static int unix_path_of(const char *path, char *out, size_t len) {
         out[pos++] = is_separator(*at) ? '/' : *at;
     }
     out[pos] = '\0';
+    char resolved[PATH_MAX];
+    if (realpath(out, resolved) && strlen(resolved) < len) strcpy(out, resolved);
     return 1;
 }
 
