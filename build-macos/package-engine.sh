@@ -364,9 +364,9 @@ make -s -C "$HERE/steam-bridge" sdk venv generate | sed 's/^/    /'
 make -s -j8 -C "$HERE/steam-bridge" mac win ipc native | sed 's/^/    /'
 mkdir -p "$OUT/steam-bridge"
 cp "$BRIDGE/out/steamclient.dylib" "$BRIDGE/out/libsevosteamipc.dylib" "$OUT/steam-bridge/"
-cp "$BRIDGE/out/sevo-steambridge.exe" "$BRIDGE/out/sevo-native.exe" "$OUT/"
+cp "$BRIDGE/out/sevo-steambridge.exe" "$BRIDGE/out/sevo-native.exe" "$BRIDGE/out/sevo-native32.exe" "$OUT/"
 cp "$BRIDGE/generated/REPORT.md" "$OUT/steam-bridge/REPORT.md"
-record source "$OUT/steam-bridge" "$OUT/sevo-steambridge.exe" "$OUT/sevo-native.exe"
+record source "$OUT/steam-bridge" "$OUT/sevo-steambridge.exe" "$OUT/sevo-native.exe" "$OUT/sevo-native32.exe"
 
 # --- the Discord relay a game in the bottle reaches the Mac client through ---
 make -s -C "$HERE/discord-bridge"
