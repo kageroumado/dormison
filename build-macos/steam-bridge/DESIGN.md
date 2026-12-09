@@ -35,7 +35,8 @@ client. This directory holds the pieces that make that work.
    descriptor but 0–2, and publishes the session in
    `<prefix>/.sevo/native-sessions/<supervisor pid>.json` (`appid`, `supervisor`, `game`,
    `pgid`, `executable`, `bundle`, `started`). The process Steam created goes on as wine
-   running `sevo-native.exe --wait` on the pipe's read end, so Steam's launch action
+   running `sevo-native.exe --wait` on the pipe's read end (`sevo-native32.exe` in a 32-bit
+   process, which loads no 64-bit main exe: RPG Maker MV's `Game.exe`), so Steam's launch action
    completes (`CreatingProcess → WaitingGameWindow → Completed`) and Steam's tracked game
    process lives exactly as long as the session. The supervisor writes the game's exit code
    into the pipe as the session ends, and the waiter exits with it, so the run's result is
@@ -274,8 +275,9 @@ make -C build-macos/steam-bridge test-transport      # transport against fake he
 `generated/`, `obj/`, `out/`). `fetch-sdk.sh` links a `PROTON_DIR` checkout or makes a
 blob-less sparse clone of Proton's `lsteamclient` at the pinned commit. `package-engine.sh`
 runs all of it and ships `steam-bridge/steamclient.dylib`, `steam-bridge/libsevosteamipc.dylib`,
-`steam-bridge/REPORT.md`, `sevo-steambridge.exe` and `sevo-native.exe` (the tool's command
-line, which the Windows client never runs; the app copies it into the tool directory),
+`steam-bridge/REPORT.md`, `sevo-steambridge.exe`, `sevo-native.exe` (the tool's command
+line, which the Windows client never runs; the app copies it into the tool directory) and
+`sevo-native32.exe` (the waiter of a 32-bit game's process),
 with `"steam-play-macos"` in `engine-info.json` `features`, which switches the app's UI
 on (Sevoflurane `cd9ff09`, `Core/SteamPlayMacOS.swift`). The dock shim links Security.framework
 for the hardened-runtime check.

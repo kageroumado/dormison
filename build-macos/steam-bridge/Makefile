@@ -1,10 +1,10 @@
-# The Steam bridge: steamclient.dylib (macOS, universal), sevo-steambridge.exe (mingw)
-# and libsevosteamipc.dylib. Everything generated or compiled lands under
+# The Steam bridge: steamclient.dylib (macOS, universal), sevo-steambridge.exe (mingw),
+# libsevosteamipc.dylib and the waiter, sevo-native.exe with its 32-bit build. Everything generated or compiled lands under
 # $DORMISON_BUILD/steam-bridge, never in the repository.
 #
 #   make sdk                 assemble the SDK headers (fetch-sdk.sh)
 #   make generate            run the generator (ONLY=SteamUser021,... narrows it)
-#   make -j12 mac win ipc native   build the four artifacts into $(OUT)
+#   make -j12 mac win ipc native   build the artifacts into $(OUT)
 #   make test-transport      run the macOS transport against fake helpers (no Steam)
 #   make test-gen            run the generator fixtures (tests/gen) into $(BUILD)/test-gen
 #
@@ -101,7 +101,13 @@ $(OUT)/sevo-native.exe: $(HERE)win/sevo_native.c
 	@mkdir -p $(dir $@)
 	x86_64-w64-mingw32-gcc -O2 -Wall -mwindows -municode -o $@ $<
 
-native: $(OUT)/sevo-native.exe
+# The waiter for a 32-bit process: wine loads a main exe only for the machine
+# the server made the process for, and RPG Maker MV's Game.exe is 32-bit.
+$(OUT)/sevo-native32.exe: $(HERE)win/sevo_native.c
+	@mkdir -p $(dir $@)
+	i686-w64-mingw32-gcc -O2 -Wall -mwindows -municode -o $@ $<
+
+native: $(OUT)/sevo-native.exe $(OUT)/sevo-native32.exe
 
 # --- the ipcserver stand-in a game's libsteam_api asks for Steam's path ---
 $(OUT)/libsevosteamipc.dylib: $(HERE)mac/sevo_steam_ipc.c $(HERE)mac/transport.c $(HERE)mac/transport.h

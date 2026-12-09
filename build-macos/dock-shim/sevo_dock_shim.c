@@ -904,12 +904,16 @@ static void sevo_run_natively(void) {
                 name, nwjs ? nwjs : "(no runtime)");
         goto done;
     }
-    char engine[1024], waiter[1300], supervisor[1300];
+    char engine[1024], waiter[1300], waiter32[1300], supervisor[1300];
     if (!engine_directory(engine, sizeof(engine))) goto done;
     snprintf(waiter, sizeof(waiter), "%s/sevo-native.exe", engine);
+    snprintf(waiter32, sizeof(waiter32), "%s/sevo-native32.exe", engine);
     snprintf(supervisor, sizeof(supervisor), "%s/sevo-native-supervisor", engine);
-    if (access(waiter, R_OK) != 0 || access(supervisor, X_OK) != 0) {
-        fprintf(stderr, "sevo-shim: no %s or %s — staying in wine\n", waiter, supervisor);
+    // Whether this process is 32-bit only ntdll knows, from the server; it
+    // runs the 32-bit waiter for one that is, as RPG Maker MV's Game.exe is,
+    // so both must be here before the game is forked.
+    if (access(waiter, R_OK) != 0 || access(waiter32, R_OK) != 0 || access(supervisor, X_OK) != 0) {
+        fprintf(stderr, "sevo-shim: no %s, %s or %s — staying in wine\n", waiter, waiter32, supervisor);
         goto done;
     }
     char session_appid[32];
@@ -976,8 +980,9 @@ static void sevo_run_natively(void) {
     fcntl(status_pipe[0], F_SETFD, 0);
     fprintf(stderr, "sevo-shim: running %s natively with %s under supervisor pid %d (app %s); "
             "this process waits for it\n", name, nwjs, (int)child, session_appid);
-    // ntdll runs the waiter in place of the program Steam asked for
-    // (dlls/ntdll/unix/env.c, sevo_native_waiter).
+    // ntdll runs the waiter in place of the program Steam asked for, its
+    // 32-bit build in a 32-bit process (dlls/ntdll/unix/env.c,
+    // sevo_native_waiter).
     char fd_text[16];
     snprintf(fd_text, sizeof fd_text, "%d", status_pipe[0]);
     setenv("SEVO_NATIVE_WAITER", waiter, 1);

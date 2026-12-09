@@ -2248,20 +2248,39 @@ static RTL_USER_PROCESS_PARAMETERS *build_initial_params( void **module )
  * for: SEVO_NATIVE_WAITER (a unix path to sevo-native.exe), waiting on the pipe
  * in SEVO_NATIVE_WAIT_FD until the game ends. A process started by another wine
  * process takes its image and command line from the server's startup info, so
- * the swap is made here, before the main exe loads. Both variables are cleared
+ * the swap is made here, before the main exe loads. The server made this process
+ * for that program's machine, and a main exe built for another fails to load
+ * with STATUS_NOT_SUPPORTED, so a 32-bit process (RPG Maker MV's Game.exe) runs
+ * the 32-bit build beside the waiter, sevo-native32.exe. Both variables are cleared
  * so a child of this process starts as itself. A swap that cannot be made ends
  * the process: the game's supervisor then ends the game, and Steam sees the
  * launch fail rather than tracking whatever program it named.
  */
-static void sevo_native_waiter( RTL_USER_PROCESS_PARAMETERS *params, UNICODE_STRING *nt_name )
+static void sevo_native_waiter( RTL_USER_PROCESS_PARAMETERS *params, UNICODE_STRING *nt_name, USHORT machine )
 {
     static const WCHAR waitW[] = {' ','-','-','w','a','i','t',' ',0};
+    static const char exe[] = ".exe", exe32[] = "32.exe";
     const char *waiter = getenv( "SEVO_NATIVE_WAITER" ), *fd = getenv( "SEVO_NATIVE_WAIT_FD" );
     WCHAR *nt = NULL, *dos, *cmdline;
     SIZE_T dos_len, fd_len, size, i;
     void *block = NULL;
+    char *waiter32;
 
     if (!waiter || !fd || !*fd) return;
+    if (machine == IMAGE_FILE_MACHINE_I386)
+    {
+        size_t len = strlen( waiter );
+
+        if (len < sizeof(exe) - 1 || strcmp( waiter + len - (sizeof(exe) - 1), exe ) ||
+            !(waiter32 = malloc( len - (sizeof(exe) - 1) + sizeof(exe32) )))
+        {
+            MESSAGE( "wine: no 32-bit build of the native game's waiter %s\n", waiter );
+            NtTerminateProcess( GetCurrentProcess(), STATUS_OBJECT_PATH_NOT_FOUND );
+        }
+        memcpy( waiter32, waiter, len - (sizeof(exe) - 1) );
+        memcpy( waiter32 + len - (sizeof(exe) - 1), exe32, sizeof(exe32) );
+        waiter = waiter32;  /* named in the messages below, never freed */
+    }
     if (unix_to_nt_file_name( waiter, &nt, FILE_OPEN ) || !nt ||
         nt[0] != '\\' || nt[1] != '?' || nt[2] != '?' || nt[3] != '\\')
     {
@@ -2405,7 +2424,7 @@ void init_startup_info(void)
     free( env );
     free( info );
 
-    sevo_native_waiter( params, &nt_name );
+    sevo_native_waiter( params, &nt_name, machine );
     status = load_main_exe( &nt_name, machine, &module );
     if (!NT_SUCCESS(status))
     {

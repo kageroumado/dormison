@@ -13,7 +13,11 @@
  * launch completes against this process, its tracking of the game is this
  * process's lifetime, and the run's result is this process's exit code.
  *
- * Build: make native   (x86_64-w64-mingw32-gcc)
+ * A 32-bit game's process (RPG Maker MV's Game.exe on the NW.js runner) can
+ * only run a 32-bit main exe, so the same source is also built as
+ * sevo-native32.exe and ntdll picks by the process's machine.
+ *
+ * Build: make native   (x86_64-w64-mingw32-gcc and i686-w64-mingw32-gcc)
  */
 #include <windows.h>
 #include <stdlib.h>
