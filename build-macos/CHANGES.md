@@ -4,6 +4,11 @@ One section per release, written when the work lands. `publish-engine.sh`
 uses the section for the version (`r<N>`) as the GitHub release body, and the build names
 itself after the top heading.
 
+## r19
+
+- Steam counts playtime for 32-bit NW.js and RPG Maker games on the native runner (Demons Roots).
+  It showed them as not running and reported "failed to start" when they closed.
+
 ## r18
 
 - Celeste's macOS version starts. It showed a Dock icon and quit. Other macOS games built on the
