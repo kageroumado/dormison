@@ -420,6 +420,9 @@ typedef struct macdrv_event {
         struct {
             int             button;
             bool            pressed;
+            /* The press is where Wine already has the cursor, and x and y
+               are unused: the pointer is held (cocoa_app.h, pointerHeld). */
+            bool            at_cursor;
             int             x;
             int             y;
             unsigned long   time_ms;
@@ -433,6 +436,7 @@ typedef struct macdrv_event {
         struct {
             int             x_scroll;
             int             y_scroll;
+            bool            at_cursor;
             int             x;
             int             y;
             unsigned long   time_ms;

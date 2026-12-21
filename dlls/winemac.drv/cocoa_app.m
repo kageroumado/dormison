@@ -1172,6 +1172,9 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         item = [view addItemWithTitle:@"Resizable Windows" action:@selector(sevoToggleResizableWindows:) keyEquivalent:@"r"];
         [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
         [item setTarget:self];
+        item = [view addItemWithTitle:@"Release Pointer" action:@selector(sevoTogglePointerRelease:) keyEquivalent:@"p"];
+        [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+        [item setTarget:self];
         [view addItem:[NSMenuItem separatorItem]];
         item = [view addItemWithTitle:@"Show Frame Rate" action:@selector(sevoToggleFrameRate:) keyEquivalent:@"f"];
         [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
@@ -1240,6 +1243,11 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         {
             [menuItem setState:sevoReadoutShown ? NSControlStateValueOn : NSControlStateValueOff];
             return presenter_on;
+        }
+        else if (action == @selector(sevoTogglePointerRelease:))
+        {
+            [menuItem setTitle:pointerReleasedByUser ? @"Capture Pointer" : @"Release Pointer"];
+            return pointerHeld || pointerReleasedByUser;
         }
         return YES;
     }
@@ -1785,7 +1793,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
 
     - (void) updateCursor:(BOOL)force
     {
-        if (force || lastTargetWindow)
+        if (!pointerReleasedByUser && (force || lastTargetWindow))
         {
             if (clientWantsCursorHidden && !cursorHidden)
             {
@@ -1841,6 +1849,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             [self updateCursor:TRUE];
             [self applyDeferredClip];
             [self updatePresentationOptions];
+            [self updatePointerHold];
         }
     }
 
@@ -1849,6 +1858,11 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         if (clientWantsCursorHidden)
         {
             clientWantsCursorHidden = FALSE;
+            /* The clip the user's release held back is the game's again. */
+            if ([self endUserRelease])
+                [self applyDeferredClip];
+            /* The pointer goes back to the cursor's place before it shows. */
+            [self updatePointerHold];
             [self updateCursor:FALSE];
             if (self.clippingCursor && ([self keyWindowIsPresentedInWindow] || screenClip))
             {
@@ -2036,6 +2050,16 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         if (self.clippingCursor)
             [clipCursorHandler clipCursorLocation:&pos];
 
+        /* A held pointer stays at its anchor, and one the user took back is
+           theirs: the program's cursor is the position Wine keeps, which
+           SetCursorPos has moved already, and the queued moves are deltas
+           that still apply to it. */
+        if (pointerHeld || pointerReleasedByUser)
+        {
+            heldPosition = pos;
+            return TRUE;
+        }
+
         if (self.clippingCursor && [clipCursorHandler respondsToSelector:@selector(setCursorPosition:)])
             ret = [clipCursorHandler setCursorPosition:pos];
         else
@@ -2060,6 +2084,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             if (ret)
             {
                 lastSetCursorPositionTime = [[NSProcessInfo processInfo] systemUptime];
+                heldPositionStands = FALSE;
 
                 CGAssociateMouseAndMouseCursorPosition(true);
             }
@@ -2139,7 +2164,8 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
            and the buttons beside it become unreachable. While the cursor is
            visible the clip is held back; a hidden cursor — mouse look — gets
            it, and a cursor shown again is let go. */
-        if (!clientWantsCursorHidden && ([self keyWindowIsPresentedInWindow] || screenClip))
+        if (pointerReleasedByUser ||
+            (!clientWantsCursorHidden && ([self keyWindowIsPresentedInWindow] || screenClip)))
         {
             if (self.clippingCursor) [self stopClippingCursor];
             deferredClipRect = rect;
@@ -2166,10 +2192,17 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             return FALSE;
         }
 
-        [self setCursorPosition:NSPointToCGPoint([self flippedMouseLocation:[NSEvent mouseLocation]])];
+        /* The pointer goes inside the clip — unless the cursor is not where
+           the pointer is: held, or about to be held again with the cursor
+           where the last hold left it. */
+        if (pointerHeld)
+            [clipCursorHandler clipCursorLocation:&heldPosition];
+        else if (!(heldPositionStands && [self shouldHoldPointer]))
+            [self setCursorPosition:NSPointToCGPoint([self flippedMouseLocation:[NSEvent mouseLocation]])];
 
         [self updateWindowsForCursorClipping];
         [self updatePresentationOptions];
+        [self updatePointerHold];
 
         return TRUE;
     }
@@ -2187,6 +2220,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
 
         [self updateWindowsForCursorClipping];
         [self updatePresentationOptions];
+        [self updatePointerHold];
 
         return TRUE;
     }
@@ -2201,6 +2235,198 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
     - (BOOL) cursorHeldForMouseLook
     {
         return self.clippingCursor && clientWantsCursorHidden;
+    }
+
+    /* Whether the pointer is to be held now: the game holds the cursor, its
+       window is the one the user is in, and nothing else needs the pointer.
+       The Steam overlay takes key over an active game, and a held pointer
+       could not reach it. The event tap handler moves the cursor itself. */
+    - (BOOL) shouldHoldPointer
+    {
+        return [self cursorHeldForMouseLook] && !pointerReleasedByUser && [NSApp isActive] &&
+               [[NSApp keyWindow] isKindOfClass:[WineWindow class]] && ![windowsBeingDragged count] &&
+               ![clipCursorHandler respondsToSelector:@selector(setCursorPosition:)];
+    }
+
+    - (void) warpPointerTo:(CGPoint)point
+    {
+        /* A warp suppresses the mouse for the local events suppression
+           interval, a quarter second by default. */
+        CGSetLocalEventsSuppressionInterval(0);
+        CGWarpMouseCursorPosition(point);
+        CGSetLocalEventsSuppressionInterval(0.25);
+    }
+
+    /* Holds or lets go of the pointer as the state asks. A clipped cursor
+       that is hidden is pushed against the clip's edge by a camera turn and
+       stays there, and at a screen's edge that pressure is what reveals the
+       menu bar and the Dock and fires a hot corner, at any inset. A held
+       pointer rests in the middle of the clip, disassociated from the mouse,
+       as a native game's does; the program's cursor is the position Wine
+       keeps, moved by deltas (handleMouseMove:).
+
+       Let go by the game — the cursor shown, the clip dropped — the pointer
+       goes to where that cursor is, as it would be on Windows. Let go for
+       anything else it stays at the anchor, in the middle of the picture,
+       and Wine's cursor stays where it was until a position is sent to it
+       (heldPositionStands), so a hold that comes back picks it up there. A
+       hold that starts from the pointer tells Wine where that is first: the
+       position Wine has may be from before the app was last in front. */
+    - (void) updatePointerHold
+    {
+        BOOL hold = [self shouldHoldPointer];
+        CGRect clip = clipCursorHandler.cursorClipRect;
+
+        if (pointerHeld && (!hold || !CGRectContainsPoint(clip, heldAnchor)))
+        {
+            BOOL byGame = !hold && !pointerReleasedByUser && [NSApp isActive] &&
+                          [[NSApp keyWindow] isKindOfClass:[WineWindow class]] && ![windowsBeingDragged count];
+
+            pointerHeld = FALSE;
+            CGAssociateMouseAndMouseCursorPosition(true);
+            if (byGame)
+            {
+                [self warpPointerTo:heldPosition];
+                CGAssociateMouseAndMouseCursorPosition(true);
+            }
+            else
+                heldPositionStands = TRUE;
+            lastSetCursorPositionTime = [[NSProcessInfo processInfo] systemUptime];
+            fprintf(stderr, "sevo:cursor pointer let go at %g,%g%s\n", heldPosition.x, heldPosition.y,
+                    byGame ? "" : " (left at its anchor)");
+        }
+
+        if (hold && !pointerHeld)
+        {
+            CGPoint location = NSPointToCGPoint([self flippedMouseLocation:[NSEvent mouseLocation]]);
+            WineWindow* window = (WineWindow*)[NSApp keyWindow];
+
+            if (heldPositionStands)
+                [clipCursorHandler clipCursorLocation:&heldPosition];
+            else
+            {
+                CGPoint point;
+                macdrv_event* event;
+
+                heldPosition = location;
+                [clipCursorHandler clipCursorLocation:&heldPosition];
+                point = cgpoint_win_from_mac([window winePointFromScreenPoint:heldPosition]);
+                event = macdrv_create_event(MOUSE_MOVED_ABSOLUTE, window);
+                event->mouse_moved.x = floor(point.x);
+                event->mouse_moved.y = floor(point.y);
+                event->mouse_moved.time_ms = [self ticksForEventTime:[[NSProcessInfo processInfo] systemUptime]];
+                [window.queue postEvent:event];
+                macdrv_release_event(event);
+            }
+            heldPositionStands = FALSE;
+
+            heldAnchor = CGPointMake(floor(CGRectGetMidX(clip)), floor(CGRectGetMidY(clip)));
+            heldJump = CGPointMake(heldAnchor.x - location.x, heldAnchor.y - location.y);
+            heldJumpPending = heldJump.x || heldJump.y;
+            [self warpPointerTo:heldAnchor];
+            CGAssociateMouseAndMouseCursorPosition(false);
+
+            heldLastLocation = heldAnchor;
+            heldSince = [[NSProcessInfo processInfo] systemUptime];
+            mouseMoveDeltaX = 0;
+            mouseMoveDeltaY = 0;
+            pointerHeld = TRUE;
+            fprintf(stderr, "sevo:cursor pointer held at %g,%g, cursor at %g,%g\n",
+                    heldAnchor.x, heldAnchor.y, heldPosition.x, heldPosition.y);
+        }
+    }
+
+    /* The motion one mouse event gives a held pointer's cursor, in screen
+       points, with heldPosition moved by it. A mouse leaves the pointer at
+       its anchor and reports deltas. A device that places the pointer — a
+       tablet, a remote session, an accessibility tool — reports no delta,
+       and the motion is the distance from where the last event left the
+       pointer. Returns FALSE for an event to drop: one from before the hold,
+       or the one whose delta is the pointer's jump to the anchor. */
+    - (BOOL) heldMotionOfEvent:(NSEvent*)anEvent x:(CGFloat*)dx y:(CGFloat*)dy
+    {
+        CGPoint location = CGEventGetLocation([anEvent CGEvent]);
+
+        if ([anEvent timestamp] <= heldSince) return FALSE;
+
+        *dx = [anEvent deltaX];
+        *dy = [anEvent deltaY];
+        if (*dx || *dy)
+        {
+            if (heldJumpPending)
+            {
+                if ([anEvent timestamp] - heldSince > 0.5)
+                    heldJumpPending = FALSE;
+                else if (hypot(*dx - heldJump.x, *dy - heldJump.y) < 0.25 * hypot(heldJump.x, heldJump.y) + 2)
+                {
+                    heldJumpPending = FALSE;
+                    heldLastLocation = location;
+                    return FALSE;
+                }
+            }
+        }
+        else
+        {
+            *dx = location.x - heldLastLocation.x;
+            *dy = location.y - heldLastLocation.y;
+        }
+        heldLastLocation = location;
+
+        heldPosition.x += *dx;
+        heldPosition.y += *dy;
+        [clipCursorHandler clipCursorLocation:&heldPosition];
+        return TRUE;
+    }
+
+    /* View > Release Pointer: the pointer is the user's while the game goes
+       on holding the cursor — to reach the title bar, the window's edge or
+       another window without pausing the game. */
+    - (void) releasePointerForUser
+    {
+        CGRect rect = screenClip ? screenClipRect : clipCursorHandler.cursorClipRect;
+
+        if (!pointerHeld) return;
+        pointerReleasedByUser = TRUE;
+        [self stopClippingCursor];
+        heldPositionStands = TRUE;
+        deferredClipRect = rect;
+        hasDeferredClip = TRUE;
+        lastTargetWindow = nil;
+        [self updateCursor:FALSE];
+    }
+
+    /* The pointer is held at its anchor or is the user's, and the program's
+       cursor is somewhere else: where Wine has it. */
+    - (BOOL) pointerIsApartFromCursor
+    {
+        return pointerHeld || pointerReleasedByUser;
+    }
+
+    - (void) takePointerBack
+    {
+        if (!pointerReleasedByUser) return;
+        pointerReleasedByUser = FALSE;
+        [self applyDeferredClip];
+        [self updateCursor:TRUE];
+    }
+
+    /* The game let the cursor go itself, or the app is no longer in front:
+       nothing is left for the user's release to stand in for. */
+    - (BOOL) endUserRelease
+    {
+        if (!pointerReleasedByUser) return FALSE;
+        pointerReleasedByUser = FALSE;
+        heldPositionStands = FALSE;
+        forceNextMouseMoveAbsolute = TRUE;
+        return TRUE;
+    }
+
+    - (void) sevoTogglePointerRelease:(id)sender
+    {
+        if (pointerReleasedByUser)
+            [self takePointerBack];
+        else
+            [self releasePointerForUser];
     }
 
     /* An NSEvent's delta is the hand's motion run through the system's
@@ -2261,6 +2487,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             [windowsBeingDragged addObject:window];
         else
             [windowsBeingDragged removeObject:window];
+        [self updatePointerHold];
     }
 
     - (void) windowWillOrderOut:(WineWindow*)window
@@ -2301,6 +2528,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             [windowsBeingDragged removeObject:window];
             eventType = WINDOW_DRAG_END;
         }
+        [self updatePointerHold];
 
         event = macdrv_create_event(eventType, window);
         if (eventType == WINDOW_DRAG_BEGIN)
@@ -2313,11 +2541,29 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
     {
         WineWindow* targetWindow;
         BOOL drag = [anEvent type] != NSEventTypeMouseMoved;
+        BOOL held;
+        CGFloat heldX = 0, heldY = 0;
+
+        /* Every change that ends a hold asks for it; this catches one that
+           did not, so a pointer is never left frozen. */
+        if (pointerHeld && ![self shouldHoldPointer])
+            [self updatePointerHold];
+        held = pointerHeld;
+
+        /* The pointer is the user's, and the program hears nothing of it. */
+        if (pointerReleasedByUser)
+        {
+            lastTargetWindow = nil;
+            [self updateCursor:FALSE];
+            return;
+        }
 
         if ([windowsBeingDragged count])
             targetWindow = nil;
         else if (mouseCaptureWindow)
             targetWindow = mouseCaptureWindow;
+        else if (held)
+            targetWindow = (WineWindow*)[NSApp keyWindow];
         else if (drag)
             targetWindow = (WineWindow*)[anEvent window];
         else
@@ -2343,10 +2589,13 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             macdrv_event* event;
             BOOL absolute;
 
+            if (held && ![self heldMotionOfEvent:anEvent x:&heldX y:&heldY])
+                return;
+
             // If we recently warped the cursor (other than in our cursor-clipping
             // event tap), discard mouse move events until we see an event which is
             // later than that time.
-            if (lastSetCursorPositionTime)
+            if (!held && lastSetCursorPositionTime)
             {
                 if ([anEvent timestamp] <= lastSetCursorPositionTime)
                     return;
@@ -2355,7 +2604,11 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                 forceNextMouseMoveAbsolute = TRUE;
             }
 
-            if (forceNextMouseMoveAbsolute || targetWindow != lastTargetWindow)
+            /* A held pointer's cursor is the position Wine keeps, and every
+               move is a delta to it. */
+            if (held)
+                absolute = FALSE;
+            else if (forceNextMouseMoveAbsolute || targetWindow != lastTargetWindow)
             {
                 absolute = TRUE;
                 forceNextMouseMoveAbsolute = FALSE;
@@ -2409,6 +2662,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
 
             if (absolute)
             {
+                heldPositionStands = FALSE;
                 if (self.clippingCursor)
                     [clipCursorHandler clipCursorLocation:&point];
                 point = [targetWindow winePointFromScreenPoint:point];
@@ -2428,6 +2682,11 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                 BOOL raw;
 
                 raw = [self mouseDeltaOfEvent:anEvent x:&moveX y:&moveY];
+                if (held && !raw)
+                {
+                    moveX = heldX;
+                    moveY = heldY;
+                }
 
                 /* A scaled window's point is worth less than one of Wine's.
                    Device displacement is already in the units a camera
@@ -2551,6 +2810,19 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                         }
                     }
                 }
+                /* A press while the pointer is the user's is not the game's;
+                   a left one well inside the picture takes the pointer
+                   back. The margin is the window's own resize area. */
+                if (process && pointerReleasedByUser)
+                {
+                    NSPoint nspoint = [self flippedMouseLocation:NSPointFromCGPoint(pt)];
+                    NSRect picture = NSInsetRect([window contentRectForFrameRect:[window frame]], 8, 8);
+
+                    process = FALSE;
+                    if (type == NSEventTypeLeftMouseDown && window == [NSApp keyWindow] &&
+                        NSMouseInRect(nspoint, picture, NO))
+                        [self takePointerBack];
+                }
                 if (process)
                     unmatchedMouseDowns |= NSEventMaskFromType(type);
             }
@@ -2572,6 +2844,8 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                 event = macdrv_create_event(MOUSE_BUTTON, window);
                 event->mouse_button.button = [theEvent buttonNumber];
                 event->mouse_button.pressed = pressed;
+                event->mouse_button.at_cursor = pointerHeld;
+                if (!pointerHeld) heldPositionStands = FALSE;
                 event->mouse_button.x = floor(pt.x);
                 event->mouse_button.y = floor(pt.y);
                 event->mouse_button.time_ms = [self ticksForEventTime:[theEvent timestamp]];
@@ -2613,7 +2887,8 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         // wouldn't exit until a mouse up.  In that case, we'd miss any mouse
         // dragged events and, after that, any notion of the cursor position
         // computed from accumulating deltas would be wrong.
-        forceNextMouseMoveAbsolute = TRUE;
+        if (!pointerHeld)
+            forceNextMouseMoveAbsolute = TRUE;
     }
 
     - (void) handleScrollWheel:(NSEvent*)theEvent
@@ -2641,7 +2916,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                 // Only process the event if it was in the window's content area.
                 NSPoint nspoint = [self flippedMouseLocation:NSPointFromCGPoint(pt)];
                 NSRect contentRect = [window contentRectForFrameRect:[window frame]];
-                process = NSMouseInRect(nspoint, contentRect, NO);
+                process = NSMouseInRect(nspoint, contentRect, NO) && !pointerReleasedByUser;
             }
 
             if (process)
@@ -2654,6 +2929,8 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                 pt = cgpoint_win_from_mac(pt);
 
                 event = macdrv_create_event(MOUSE_SCROLL, window);
+                event->mouse_scroll.at_cursor = pointerHeld;
+                if (!pointerHeld) heldPositionStands = FALSE;
                 event->mouse_scroll.x = floor(pt.x);
                 event->mouse_scroll.y = floor(pt.y);
                 event->mouse_scroll.time_ms = [self ticksForEventTime:[theEvent timestamp]];
@@ -2766,7 +3043,8 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                 // Since scroll wheel events deliver absolute cursor position, the
                 // accumulating delta from move events is invalidated.  Make sure next
                 // mouse move event starts over from an absolute baseline.
-                forceNextMouseMoveAbsolute = TRUE;
+                if (!pointerHeld)
+                    forceNextMouseMoveAbsolute = TRUE;
             }
         }
     }
@@ -3138,7 +3416,14 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
     {
         retina_on = mode;
 
+        /* The hold's points are in the scale that is ending. */
+        if (pointerHeld)
+        {
+            pointerHeld = FALSE;
+            CGAssociateMouseAndMouseCursorPosition(true);
+        }
         [clipCursorHandler setRetinaMode:mode];
+        [self updatePointerHold];
 
         for (WineWindow* window in [NSApp windows])
         {
@@ -3209,6 +3494,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         [self updateFullscreenWindows];
         [self adjustWindowLevels:YES];
         [self applyDeferredClip];
+        [self updatePointerHold];
 
         if (beenActive)
             [self unminimizeWindowIfNoneVisible];
@@ -3239,6 +3525,9 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
 
         macdrv_note_app_active(0);
         [self invalidateGotFocusEvents];
+        [self endUserRelease];
+        [self updatePointerHold];
+        [self updateCursor:FALSE];
 
         event = macdrv_create_event(APP_DEACTIVATED, nil);
 
@@ -3593,19 +3882,22 @@ void macdrv_set_cursor(CFStringRef name, CFArrayRef frames)
 /***********************************************************************
  *              macdrv_get_cursor_position
  *
- * Obtains the current cursor position.  Returns zero on failure,
- * non-zero on success.
+ * Obtains the pointer's position.  Returns zero while the pointer is
+ * not the program's cursor, which is then where Wine has it.
  */
 int macdrv_get_cursor_position(CGPoint *pos)
 {
+    __block int ret;
+
     OnMainThread(^{
         WineApplicationController* controller = [WineApplicationController sharedController];
         NSPoint location = [NSEvent mouseLocation];
         location = [controller flippedMouseLocation:location];
         *pos = cgpoint_win_from_mac([controller winePointFromScreenPoint:NSPointToCGPoint(location)]);
+        ret = ![controller pointerIsApartFromCursor];
     });
 
-    return TRUE;
+    return ret;
 }
 
 /***********************************************************************
@@ -3676,7 +3968,10 @@ int macdrv_clip_cursor(CGRect r)
         if (clipping)
             ret = [controller startClippingCursor:rect];
         else
+        {
+            [controller endUserRelease];
             ret = [controller stopClippingCursor];
+        }
     });
 
     return ret;

@@ -99,6 +99,30 @@ enum {
     CGRect      screenClipRect;
     BOOL        clientWantsCursorHidden;
 
+    /* The pointer is held: the game clipped the cursor and hid it, so the
+       mouse is disassociated from the pointer, which rests at heldAnchor in
+       the middle of the clip while the program's cursor moves by the mouse's
+       deltas alone. heldPosition follows that cursor in screen points, for
+       the pointer to return to. */
+    BOOL        pointerHeld;
+    CGPoint     heldPosition;
+    CGPoint     heldAnchor;
+    CGPoint     heldLastLocation;
+    NSTimeInterval heldSince;
+    /* The pointer's jump to the anchor, which the window server adds to the
+       delta of a mouse event that follows it. */
+    CGPoint     heldJump;
+    BOOL        heldJumpPending;
+    /* heldPosition is still where Wine has the cursor — no position has
+       gone to Wine since the hold ended — so the next hold starts from it
+       and not from where the pointer is. */
+    BOOL        heldPositionStands;
+    /* View > Release Pointer let the pointer go while the game still holds
+       the cursor: its clip waits as the deferred clip, the pointer is shown
+       and the program hears nothing of the mouse until a click in its
+       picture takes the pointer back. */
+    BOOL        pointerReleasedByUser;
+
     NSTimeInterval lastSetCursorPositionTime;
 
     id<WineClipCursorHandler> clipCursorHandler;
@@ -132,6 +156,9 @@ enum {
     - (void) watchRequest:(macdrv_event*)event forWindow:(WineWindow*)window;
 
     - (void) applyDeferredClip;
+    - (void) updatePointerHold;
+    - (BOOL) endUserRelease;
+    - (BOOL) pointerIsApartFromCursor;
 
     - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
 

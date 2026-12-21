@@ -667,16 +667,15 @@ BOOL macdrv_ClipCursor(const RECT *clip, BOOL reset)
 BOOL macdrv_GetCursorPos(LPPOINT pos)
 {
     CGPoint pt;
-    BOOL ret;
 
-    ret = macdrv_get_cursor_position(&pt);
-    if (ret)
+    /* While the pointer is held the cursor is where the server has it. */
+    if (macdrv_get_cursor_position(&pt))
     {
         TRACE("pointer at (%g,%g) server pos %d,%d\n", pt.x, pt.y, pos->x, pos->y);
         pos->x = floor(pt.x);
         pos->y = floor(pt.y);
     }
-    return ret;
+    return TRUE;
 }
 
 
@@ -833,7 +832,7 @@ BOOL macdrv_SetCursorPos(INT x, INT y)
  */
 void macdrv_mouse_button(HWND hwnd, const macdrv_event *event)
 {
-    UINT flags = 0;
+    UINT flags = event->mouse_button.at_cursor ? 0 : MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE;
     WORD data = 0;
 
     TRACE("win %p button %d %s at (%d,%d) time %lu (%lu ticks ago)\n", hwnd, event->mouse_button.button,
@@ -868,7 +867,7 @@ void macdrv_mouse_button(HWND hwnd, const macdrv_event *event)
         }
     }
 
-    send_mouse_input(hwnd, event->window, flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+    send_mouse_input(hwnd, event->window, flags,
                      event->mouse_button.x, event->mouse_button.y,
                      data, FALSE, event->mouse_button.time_ms);
 }
@@ -903,17 +902,19 @@ void macdrv_mouse_moved(HWND hwnd, const macdrv_event *event)
  */
 void macdrv_mouse_scroll(HWND hwnd, const macdrv_event *event)
 {
+    UINT flags = event->mouse_scroll.at_cursor ? 0 : MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE;
+
     TRACE("win %p/%p scroll (%d,%d) at (%d,%d) time %lu (%lu ticks ago)\n", hwnd,
           event->window, event->mouse_scroll.x_scroll, event->mouse_scroll.y_scroll,
           event->mouse_scroll.x, event->mouse_scroll.y,
           event->mouse_scroll.time_ms, (NtGetTickCount() - event->mouse_scroll.time_ms));
 
     if (event->mouse_scroll.y_scroll)
-        send_mouse_input(hwnd, event->window, MOUSEEVENTF_WHEEL | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+        send_mouse_input(hwnd, event->window, MOUSEEVENTF_WHEEL | flags,
                          event->mouse_scroll.x, event->mouse_scroll.y,
                          event->mouse_scroll.y_scroll, FALSE, event->mouse_scroll.time_ms);
     if (event->mouse_scroll.x_scroll)
-        send_mouse_input(hwnd, event->window, MOUSEEVENTF_HWHEEL | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+        send_mouse_input(hwnd, event->window, MOUSEEVENTF_HWHEEL | flags,
                          event->mouse_scroll.x, event->mouse_scroll.y,
                          event->mouse_scroll.x_scroll, FALSE, event->mouse_scroll.time_ms);
 }

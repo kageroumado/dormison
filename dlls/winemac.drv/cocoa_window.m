@@ -3929,6 +3929,7 @@ static NSView* wine_content_view_of(NSWindow* window)
             [self flagsChanged:event];
 
         [controller updatePresentationOptions];
+        [controller updatePointerHold];
 
         if (causing_becomeKeyWindow == self) return;
 
@@ -4053,6 +4054,7 @@ static NSView* wine_content_view_of(NSWindow* window)
         macdrv_event* event;
 
         [[WineApplicationController sharedController] updatePresentationOptions];
+        [[WineApplicationController sharedController] updatePointerHold];
 
         if (causing_becomeKeyWindow) return;
 
