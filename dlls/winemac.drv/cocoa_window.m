@@ -2126,6 +2126,21 @@ static NSView* wine_content_view_of(NSWindow* window)
         return level;
     }
 
+    /* Minimizes the window because the program did. -[NSWindow miniaturize:]
+       returns without minimizing while the application's presentation
+       options hide the Dock, and they do while a fullscreen-style window
+       holds the cursor for mouse-look (updatePresentationOptionsForActive:).
+       The window would stay on screen, minimized to Wine: a window that takes
+       no focus, with no unminimize ever to come from Cocoa. The options go
+       back to the default first; their next update follows the key window. */
+    - (void) miniaturizeForWine
+    {
+        if ([NSApp presentationOptions] & NSApplicationPresentationHideDock)
+            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+        [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
+        [super miniaturize:nil];
+    }
+
     - (void) postDidUnminimizeEvent
     {
         macdrv_event* event;
@@ -2211,15 +2226,11 @@ static NSView* wine_content_view_of(NSWindow* window)
                          * Post an unminimize event, then miniaturize:.
                          */
                         if (stage_manager_enabled())
-                        {
-                            [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
-                            [super miniaturize:nil];
-                        }
+                            [self miniaturizeForWine];
                     }
                     else
                     {
-                        [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
-                        [super miniaturize:nil];
+                        [self miniaturizeForWine];
                         discard |= event_mask_for_type(WINDOW_BROUGHT_FORWARD) |
                                    event_mask_for_type(WINDOW_GOT_FOCUS) |
                                    event_mask_for_type(WINDOW_LOST_FOCUS);
@@ -2693,8 +2704,7 @@ static NSView* wine_content_view_of(NSWindow* window)
 
             if (pendingMinimize)
             {
-                [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
-                [super miniaturize:nil];
+                [self miniaturizeForWine];
                 pendingMinimize = FALSE;
             }
 
