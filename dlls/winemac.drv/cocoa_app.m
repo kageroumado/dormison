@@ -1599,6 +1599,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
     {
         [self updateFullscreenWindows];
         [self adjustWindowLevels];
+        [self updatePointerHold];
     }
 
     - (void) sendDisplaysChanged:(BOOL)activating
@@ -2225,6 +2226,55 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         return TRUE;
     }
 
+    /* Clips the cursor to a rect in Wine's coordinates, or unclips it for an
+       infinite rect or one that covers every screen. */
+    - (BOOL) clipCursorToWineRect:(CGRect)r
+    {
+        BOOL clipping = FALSE;
+        BOOL wholeScreen = FALSE;
+        CGRect rect = r;
+
+        lastWineClipRect = r;
+
+        if (!CGRectIsInfinite(rect))
+            rect = [self screenRectFromWineRect:cgrect_mac_from_win(rect)];
+
+        if (!CGRectIsInfinite(rect))
+        {
+            NSRect nsrect = NSRectFromCGRect(rect);
+            NSScreen* screen;
+
+            /* Convert the rectangle from top-down coords to bottom-up. */
+            [self flipRect:&nsrect];
+
+            for (screen in [NSScreen screens])
+            {
+                if (!NSContainsRect(nsrect, [screen frame]))
+                {
+                    clipping = TRUE;
+                    break;
+                }
+            }
+
+            /* A rect covering every screen unclips on Windows, and upstream
+               follows it. A fullscreen game asks for exactly that to hold the
+               cursor for mouse-look, and on a Mac the screen's edges reveal
+               the menu bar and the Dock, so that one clip is kept. */
+            if (!clipping && [self isScreenClip:nsrect])
+                clipping = wholeScreen = TRUE;
+        }
+
+        [self setScreenClip:wholeScreen rect:rect];
+        if (clipping)
+            return [self startClippingCursor:rect];
+
+        /* A window being moved or resized has its clip dropped by Wine, and
+           a pointer the user took to do that stays the user's. */
+        if (![windowsBeingDragged count] && ![[NSApp keyWindow] inLiveResize])
+            [self endUserRelease];
+        return [self stopClippingCursor];
+    }
+
     - (BOOL) clippingCursor
     {
         return clipCursorHandler.clippingCursor;
@@ -2243,9 +2293,35 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
        could not reach it. The event tap handler moves the cursor itself. */
     - (BOOL) shouldHoldPointer
     {
-        return [self cursorHeldForMouseLook] && !pointerReleasedByUser && [NSApp isActive] &&
-               [[NSApp keyWindow] isKindOfClass:[WineWindow class]] && ![windowsBeingDragged count] &&
+        return [self cursorHeldForMouseLook] && !pointerReleasedByUser && [self gameWindowIsInFront] &&
                ![clipCursorHandler respondsToSelector:@selector(setCursorPosition:)];
+    }
+
+    /* The user is in a window of the program's: the app is active, the key
+       window is one of Wine's on the Space being shown, and it is not being
+       dragged. */
+    - (BOOL) gameWindowIsInFront
+    {
+        NSWindow* window = [NSApp keyWindow];
+        return [NSApp isActive] && [window isKindOfClass:[WineWindow class]] &&
+               [window isOnActiveSpace] && ![windowsBeingDragged count];
+    }
+
+    /* Where a held pointer rests: the middle of the part of the clip that is
+       inside the key window's content. A click goes to whatever window the
+       pointer is over, so a pointer resting outside the game's would take the
+       user out of it. Returns FALSE when no part of the clip is inside. */
+    - (BOOL) getHoldAnchor:(CGPoint*)anchor
+    {
+        NSWindow* window = [NSApp keyWindow];
+        NSRect content = [window contentRectForFrameRect:[window frame]];
+        CGRect rect;
+
+        [self flipRect:&content];
+        rect = CGRectIntersection(clipCursorHandler.cursorClipRect, NSRectToCGRect(content));
+        if (CGRectIsEmpty(rect)) return FALSE;
+        *anchor = CGPointMake(floor(CGRectGetMidX(rect)), floor(CGRectGetMidY(rect)));
+        return TRUE;
     }
 
     - (void) warpPointerTo:(CGPoint)point
@@ -2274,13 +2350,12 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
        position Wine has may be from before the app was last in front. */
     - (void) updatePointerHold
     {
-        BOOL hold = [self shouldHoldPointer];
-        CGRect clip = clipCursorHandler.cursorClipRect;
+        CGPoint anchor;
+        BOOL hold = [self shouldHoldPointer] && [self getHoldAnchor:&anchor];
 
-        if (pointerHeld && (!hold || !CGRectContainsPoint(clip, heldAnchor)))
+        if (pointerHeld && (!hold || !CGPointEqualToPoint(anchor, heldAnchor)))
         {
-            BOOL byGame = !hold && !pointerReleasedByUser && [NSApp isActive] &&
-                          [[NSApp keyWindow] isKindOfClass:[WineWindow class]] && ![windowsBeingDragged count];
+            BOOL byGame = ![self cursorHeldForMouseLook] && !pointerReleasedByUser && [self gameWindowIsInFront];
 
             pointerHeld = FALSE;
             CGAssociateMouseAndMouseCursorPosition(true);
@@ -2320,9 +2395,8 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             }
             heldPositionStands = FALSE;
 
-            heldAnchor = CGPointMake(floor(CGRectGetMidX(clip)), floor(CGRectGetMidY(clip)));
-            heldJump = CGPointMake(heldAnchor.x - location.x, heldAnchor.y - location.y);
-            heldJumpPending = heldJump.x || heldJump.y;
+            heldAnchor = anchor;
+            heldJumpPending = TRUE;
             [self warpPointerTo:heldAnchor];
             CGAssociateMouseAndMouseCursorPosition(false);
 
@@ -2337,12 +2411,14 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
     }
 
     /* The motion one mouse event gives a held pointer's cursor, in screen
-       points, with heldPosition moved by it. A mouse leaves the pointer at
-       its anchor and reports deltas. A device that places the pointer — a
-       tablet, a remote session, an accessibility tool — reports no delta,
-       and the motion is the distance from where the last event left the
-       pointer. Returns FALSE for an event to drop: one from before the hold,
-       or the one whose delta is the pointer's jump to the anchor. */
+       points. A mouse leaves the pointer at its anchor and reports deltas. A
+       device that places the pointer — a tablet, a remote session, an
+       accessibility tool — reports no delta, and the motion is the distance
+       from where the last event left the pointer. Returns FALSE for an event
+       to drop: one from before the hold, or the first to carry a delta. The
+       window server adds a warp's distance to the delta of the mouse's next
+       event, however much later that comes, and the warp may be the jump to
+       the anchor or one the program asked for just before the hold. */
     - (BOOL) heldMotionOfEvent:(NSEvent*)anEvent x:(CGFloat*)dx y:(CGFloat*)dy
     {
         CGPoint location = CGEventGetLocation([anEvent CGEvent]);
@@ -2355,14 +2431,9 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         {
             if (heldJumpPending)
             {
-                if ([anEvent timestamp] - heldSince > 0.5)
-                    heldJumpPending = FALSE;
-                else if (hypot(*dx - heldJump.x, *dy - heldJump.y) < 0.25 * hypot(heldJump.x, heldJump.y) + 2)
-                {
-                    heldJumpPending = FALSE;
-                    heldLastLocation = location;
-                    return FALSE;
-                }
+                heldJumpPending = FALSE;
+                heldLastLocation = location;
+                return FALSE;
             }
         }
         else
@@ -2371,10 +2442,6 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             *dy = location.y - heldLastLocation.y;
         }
         heldLastLocation = location;
-
-        heldPosition.x += *dx;
-        heldPosition.y += *dy;
-        [clipCursorHandler clipCursorLocation:&heldPosition];
         return TRUE;
     }
 
@@ -2402,11 +2469,19 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
         return pointerHeld || pointerReleasedByUser;
     }
 
+    /* The waiting clip is mapped to the screen afresh: the window may have
+       been moved or resized while the pointer was the user's, and a window
+       that presents a fullscreen program maps the program's rect through its
+       own place on screen. */
     - (void) takePointerBack
     {
         if (!pointerReleasedByUser) return;
         pointerReleasedByUser = FALSE;
-        [self applyDeferredClip];
+        if (hasDeferredClip)
+        {
+            hasDeferredClip = FALSE;
+            [self clipCursorToWineRect:lastWineClipRect];
+        }
         [self updateCursor:TRUE];
     }
 
@@ -2705,6 +2780,16 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
                 /* Keep the remainder after integer truncation. */
                 mouseMoveDeltaX -= event->mouse_moved.x / scale;
                 mouseMoveDeltaY -= event->mouse_moved.y / scale;
+
+                /* heldPosition follows Wine's cursor: by what Wine is sent,
+                   in screen points. */
+                if (held)
+                {
+                    double points = [targetWindow presentationScale] / (retina_on ? 2 : 1);
+                    heldPosition.x += event->mouse_moved.x * points;
+                    heldPosition.y += event->mouse_moved.y * points;
+                    [clipCursorHandler clipCursorLocation:&heldPosition];
+                }
             }
 
             if (event->type == MOUSE_MOVED_ABSOLUTE || event->mouse_moved.x || event->mouse_moved.y)
@@ -3135,6 +3220,7 @@ static const NSTimeInterval kUnansweredRequestSeconds = 5;
             NSWindow* window = [note object];
             [keyWindows removeObjectIdenticalTo:window];
             [keyWindows insertObject:window atIndex:0];
+            [self updatePointerHold];
         }];
 
         [nc addObserverForName:NSWindowWillCloseNotification
@@ -3930,48 +4016,7 @@ int macdrv_clip_cursor(CGRect r)
     __block int ret;
 
     OnMainThread(^{
-        WineApplicationController* controller = [WineApplicationController sharedController];
-        BOOL clipping = FALSE;
-        BOOL screenClip = FALSE;
-        CGRect rect = r;
-
-        if (!CGRectIsInfinite(rect))
-            rect = [controller screenRectFromWineRect:cgrect_mac_from_win(rect)];
-
-        if (!CGRectIsInfinite(rect))
-        {
-            NSRect nsrect = NSRectFromCGRect(rect);
-            NSScreen* screen;
-
-            /* Convert the rectangle from top-down coords to bottom-up. */
-            [controller flipRect:&nsrect];
-
-            clipping = FALSE;
-            for (screen in [NSScreen screens])
-            {
-                if (!NSContainsRect(nsrect, [screen frame]))
-                {
-                    clipping = TRUE;
-                    break;
-                }
-            }
-
-            /* A rect covering every screen unclips on Windows, and upstream
-               follows it. A fullscreen game asks for exactly that to hold the
-               cursor for mouse-look, and on a Mac the screen's edges reveal
-               the menu bar and the Dock, so that one clip is kept. */
-            if (!clipping && [controller isScreenClip:nsrect])
-                clipping = screenClip = TRUE;
-        }
-
-        [controller setScreenClip:screenClip rect:rect];
-        if (clipping)
-            ret = [controller startClippingCursor:rect];
-        else
-        {
-            [controller endUserRelease];
-            ret = [controller stopClippingCursor];
-        }
+        ret = [[WineApplicationController sharedController] clipCursorToWineRect:r];
     });
 
     return ret;

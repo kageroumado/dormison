@@ -109,9 +109,8 @@ enum {
     CGPoint     heldAnchor;
     CGPoint     heldLastLocation;
     NSTimeInterval heldSince;
-    /* The pointer's jump to the anchor, which the window server adds to the
-       delta of a mouse event that follows it. */
-    CGPoint     heldJump;
+    /* The mouse's next event with a delta carries a warp's distance in it
+       and is dropped. */
     BOOL        heldJumpPending;
     /* heldPosition is still where Wine has the cursor — no position has
        gone to Wine since the hold ended — so the next hold starts from it
@@ -122,6 +121,8 @@ enum {
        and the program hears nothing of the mouse until a click in its
        picture takes the pointer back. */
     BOOL        pointerReleasedByUser;
+    /* The rect of the last clip Wine asked for, in Wine's coordinates. */
+    CGRect      lastWineClipRect;
 
     NSTimeInterval lastSetCursorPositionTime;
 
@@ -159,6 +160,7 @@ enum {
     - (void) updatePointerHold;
     - (BOOL) endUserRelease;
     - (BOOL) pointerIsApartFromCursor;
+    - (BOOL) clipCursorToWineRect:(CGRect)r;
 
     - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
 

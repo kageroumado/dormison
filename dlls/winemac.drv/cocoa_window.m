@@ -2132,13 +2132,21 @@ static NSView* wine_content_view_of(NSWindow* window)
        holds the cursor for mouse-look (updatePresentationOptionsForActive:).
        The window would stay on screen, minimized to Wine: a window that takes
        no focus, with no unminimize ever to come from Cocoa. The options go
-       back to the default first; their next update follows the key window. */
+       back to the default first; their next update follows the key window,
+       and comes at once when that is another window, which goes on holding
+       the cursor. */
     - (void) miniaturizeForWine
     {
+        BOOL other = ![self isKeyWindow];
+
         if ([NSApp presentationOptions] & NSApplicationPresentationHideDock)
             [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+        else
+            other = FALSE;
         [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
         [super miniaturize:nil];
+        if (other)
+            [[WineApplicationController sharedController] updatePresentationOptions];
     }
 
     - (void) postDidUnminimizeEvent
@@ -4065,6 +4073,10 @@ static NSView* wine_content_view_of(NSWindow* window)
 
         [[WineApplicationController sharedController] updatePresentationOptions];
         [[WineApplicationController sharedController] updatePointerHold];
+        /* Once more when the key window is no longer this one. */
+        OnMainThreadAsync(^{
+            [[WineApplicationController sharedController] updatePointerHold];
+        });
 
         if (causing_becomeKeyWindow) return;
 
