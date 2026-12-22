@@ -4,6 +4,14 @@ One section per release, written when the work lands. `publish-engine.sh`
 uses the section for the version (`r<N>`) as the GitHub release body, and the build names
 itself after the top heading.
 
+## r19
+
+- Turning the camera with the mouse no longer reveals the menu bar or the Dock or fires a hot
+  corner (Subnautica 2). The pointer stays in the middle of the picture while a game holds it;
+  View › Release Pointer (⌘⌥P) frees it, and a click in the game takes it back.
+- Genshin Impact no longer freezes or turns white after Spotlight or a switch to another app in
+  full screen.
+
 ## r18
 
 - Celeste's macOS version starts. It showed a Dock icon and quit. Other macOS games built on the
