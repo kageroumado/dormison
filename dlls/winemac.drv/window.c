@@ -1133,6 +1133,9 @@ static void macdrv_client_surface_update(struct client_surface *client)
 
     if (!(data = get_win_data(toplevel))) return;
     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+    macdrv_set_view_program_size(surface->cocoa_view,
+                                 CGSizeMake(client->virtual_rect.right - client->virtual_rect.left,
+                                            client->virtual_rect.bottom - client->virtual_rect.top));
     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
     release_win_data(data);
 }
@@ -1766,6 +1769,7 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
 
 done:
     release_win_data(data);
+    macdrv_update_d3dmetal_program_size(hwnd);
 
     /* SetMenu and DrawMenuBar both end here with SWP_FRAMECHANGED. */
     if (native_menu_bar && (swp_flags & (SWP_FRAMECHANGED | SWP_SHOWWINDOW)) && !(new_style & WS_CHILD))

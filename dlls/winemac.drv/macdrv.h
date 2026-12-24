@@ -218,6 +218,7 @@ extern struct macdrv_client_surface *impl_from_client_surface(struct client_surf
 extern BOOL macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface);
 
 extern void macdrv_release_d3dmetal_client_surfaces(struct macdrv_win_data *data);
+extern void macdrv_update_d3dmetal_program_size(HWND hwnd);
 extern void macdrv_client_surface_presented(const macdrv_event *event);
 
 extern struct macdrv_win_data *get_win_data(HWND hwnd);

@@ -109,6 +109,34 @@ void macdrv_release_d3dmetal_client_surfaces(struct macdrv_win_data *data)
     data->d3dmetal_client_surfaces = NULL;
 }
 
+/* win32u updates the client surfaces of GL and Vulkan when a window moves,
+ * but does not list the ones made here, which it updates only as a frame is
+ * presented. A program that resizes its window and then its buffers to 0x0
+ * reads the size between the two, so it is named here, on the thread that
+ * moves the window, before WM_SIZE is sent. The views' layout follows with
+ * the next frame. */
+void macdrv_update_d3dmetal_program_size(HWND hwnd)
+{
+    struct macdrv_win_data *data;
+    CFIndex i;
+    RECT rect;
+
+    if (!NtUserGetClientRect(hwnd, &rect, NtUserGetDpiForWindow(hwnd))) return;
+    if (!(data = get_win_data(hwnd))) return;
+    if (data->d3dmetal_client_surfaces)
+    {
+        TRACE("%p %s\n", hwnd, wine_dbgstr_rect(&rect));
+        for (i = 0; i < CFArrayGetCount(data->d3dmetal_client_surfaces); i++)
+        {
+            struct client_surface *client = (struct client_surface *)CFArrayGetValueAtIndex(data->d3dmetal_client_surfaces, i);
+            if (!client->hwnd) continue;
+            macdrv_set_view_program_size(impl_from_client_surface(client)->cocoa_view,
+                                         CGSizeMake(rect.right - rect.left, rect.bottom - rect.top));
+        }
+    }
+    release_win_data(data);
+}
+
 /* Posted from WineMetalLayer's nextDrawable: D3DMetal has produced a frame,
  * so the client surface can be composited into the Cocoa window. */
 void macdrv_client_surface_presented(const macdrv_event *event)
@@ -482,6 +510,10 @@ DECLSPEC_EXPORT struct macdrv_functions_t macdrv_functions =
 };
 
 #else
+
+void macdrv_update_d3dmetal_program_size(HWND hwnd)
+{
+}
 
 void d3dmetal_set_host_callbacks(const struct init_params *params)
 {

@@ -25,6 +25,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
+#include <stdatomic.h>
 
 #import "cocoa_window.h"
 #import "d3dmetal_objc.h"
@@ -400,6 +401,56 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 @end
 
 
+/* The client size the program has been told, in points, where a renderer's
+   thread can read it. It is named on the thread that moves the window, before
+   the program hears of the change; the views take it later, on the main
+   thread. The content view and its Metal view each hold the box, and it goes
+   with the last of them. */
+struct program_size
+{
+    atomic_uint_fast64_t size;  /* width in the high half, height in the low; 0 until named */
+    atomic_int refs;
+};
+
+static struct program_size* program_size_create(void)
+{
+    struct program_size* box = calloc(1, sizeof(*box));
+
+    if (box) atomic_init(&box->refs, 1);
+    return box;
+}
+
+static struct program_size* program_size_retain(struct program_size* box)
+{
+    if (box) atomic_fetch_add(&box->refs, 1);
+    return box;
+}
+
+static void program_size_release(struct program_size* box)
+{
+    if (box && atomic_fetch_sub(&box->refs, 1) == 1) free(box);
+}
+
+static void program_size_set(struct program_size* box, NSSize size)
+{
+    uint64_t width = size.width >= 1 ? (uint64_t)llround(size.width) : 0;
+    uint64_t height = size.height >= 1 ? (uint64_t)llround(size.height) : 0;
+
+    if (!box) return;
+    if (width > UINT32_MAX || height > UINT32_MAX || !width || !height) width = height = 0;
+    atomic_store(&box->size, width << 32 | height);
+}
+
+static BOOL program_size_get(struct program_size* box, NSSize* size)
+{
+    uint64_t packed = box ? atomic_load(&box->size) : 0;
+
+    if (!packed) return NO;
+    *size = NSMakeSize(packed >> 32, packed & UINT32_MAX);
+    return YES;
+}
+
+
 @interface WineMetalView : WineBaseView
 {
     id<MTLDevice> _device;
@@ -407,9 +458,12 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
        and the presenter that turns its frames into the backing layer's. */
     WineMetalLayer* _rendererLayer;
     void* _presenter;
+    /* The content view's box, for -frame off the main thread. */
+    struct program_size* _programSize;
 }
 
     - (id) initWithFrame:(NSRect)frame device:(id<MTLDevice>)device;
+    - (void) setProgramSize:(struct program_size*)box;
     /* The layer a renderer is given to draw into: the renderer's own layer
        under the presenter, the backing layer otherwise. */
     - (CAMetalLayer*) rendererLayer;
@@ -440,6 +494,8 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 @interface WineContentView : WineBaseView <NSTextInputClient, NSViewLayerContentScaleDelegate>
 {
 @public void *d3dmetal_client_surface;
+    /* The client size the program was last told, set on the naming thread. */
+@public struct program_size* programSize;
     CGRect surfaceRect;
     CGImageRef colorImage;
     CGImageRef shapeImage;
@@ -703,12 +759,14 @@ static NSView* wine_content_view_of(NSWindow* window)
             [self setWantsLayer:YES];
             [self setLayerRetinaProperties:retina_on];
             [self setAutoresizesSubviews:NO];
+            programSize = program_size_create();
         }
         return self;
     }
 
     - (void) dealloc
     {
+        program_size_release(programSize);
         [markedText release];
         [glContexts release];
         [pendingGlContexts release];
@@ -961,6 +1019,7 @@ static NSView* wine_content_view_of(NSWindow* window)
         }
 
         WineMetalView* view = [[WineMetalView alloc] initWithFrame:[self bounds] device:device];
+        [view setProgramSize:programSize];
         presenter_trace("metal view %p created for content view %p in window %p", view, self, [self window]);
         [view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
         [self setAutoresizesSubviews:YES];
@@ -1300,7 +1359,32 @@ static NSView* wine_content_view_of(NSWindow* window)
         if (_presenter) sevo_presenter_detach(_presenter);
         [_rendererLayer release];
         [_device release];
+        program_size_release(_programSize);
         [super dealloc];
+    }
+
+    - (void) setProgramSize:(struct program_size*)box
+    {
+        program_size_retain(box);
+        program_size_release(_programSize);
+        _programSize = box;
+    }
+
+    /* D3DMetal reads this view's frame on the program's thread for the size
+       of a swapchain made or resized as 0x0, which DXGI defines as the
+       window's client size. The view takes that size only once the main
+       thread has caught up with the window, and under an emulated display
+       mode its frame is the size on screen, not the program's. Off the main
+       thread the answer is therefore the client size the program was last
+       told; AppKit, on the main thread, sees the frame as it is. */
+    - (NSRect) frame
+    {
+        NSRect frame = [super frame];
+        NSSize size;
+
+        if (![NSThread isMainThread] && program_size_get(_programSize, &size))
+            frame.size = size;
+        return frame;
     }
 
     - (void) setRetinaMode:(BOOL)mode
@@ -4987,6 +5071,19 @@ void macdrv_dispose_view(macdrv_view v)
         [window updateForGLSubviews];
     });
 }
+}
+
+/***********************************************************************
+ *              macdrv_set_view_program_size
+ *
+ * The client size the program is being told, for a renderer's thread to
+ * read at once. The views keep their layout.
+ */
+void macdrv_set_view_program_size(macdrv_view v, CGSize size)
+{
+    WineContentView* view = (WineContentView*)v;
+
+    program_size_set(view->programSize, NSSizeFromCGSize(cgsize_mac_from_win(size)));
 }
 
 /***********************************************************************
